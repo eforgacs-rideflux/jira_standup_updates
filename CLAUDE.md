@@ -81,9 +81,18 @@ generated without the script, or on another machine):
 - Run the Jira scripts with `.venv/bin/python`, not the system `python3` (which lacks
   `requests`/`holidays`).
 
-## VVSW vs. VVP: keep the two standups separate
+## VVSW vs. VVP
 
-The user attends two standups: this VVSW one (the format in this file) and the VVP daily
+**Paused as of 2026-12-07: the user is not attending the VVP daily** until that team needs
+them again (if ever). Until the user says they're back:
+
+- Only generate VVSW updates. Any request for an "update" means VVSW.
+- Don't drop VVP work: it now has no other standup. Run `standup.py --meeting vvsw` and
+  fold any tickets from its **Excluded** (VVP) section into the VVSW update as usual. If
+  one looks like it belongs to the VVP team rather than to the user's own work, ask.
+- The rules and the VVP schedule below are kept for when the VVP daily resumes.
+
+When the user attends both: the VVSW one (the format in this file) and the VVP daily
 (Slack huddle thread format; see the `vvp-daily-standup` memory). **VVSW updates —
 daily, weekly, and the Notion entry — exclude VVP work entirely**; VVP work is reported
 only in the VVP daily. Jira has no reliable label/component for this, so classify each
@@ -100,7 +109,7 @@ If a ticket is genuinely ambiguous (e.g. touches both, or a VVP-adjacent infra c
 a non-VVP repo), ask the user instead of guessing. Run the same Jira/`gh` queries for
 both standups and just filter; for a VVP update, the inverse filter applies.
 
-### VVP daily schedule
+### VVP daily schedule (paused, see above)
 
 `[허들] RFVVPlatform 데일리` — Slack huddle in #o프로젝트_내부_vv_platform
 (`C083K70R2GJ`), **every weekday including Friday**:
@@ -125,7 +134,8 @@ both standups and just filter; for a VVP update, the inverse filter applies.
 
 ### Which meeting does "update" mean?
 
-If the user asks for an update without naming the meeting, use the **next upcoming
+While the VVP daily is paused (see above), always VVSW. When it resumes: if the user asks
+for an update without naming the meeting, use the **next upcoming
 meeting** based on the current KST time: VVP before 11:00 (13:30 on Mondays), VVSW
 before 13:50 on VVSW days. If the next VVP and VVSW meetings are within about 30 minutes
 of each other (Monday 13:30 vs. 13:50), or both have already happened today, ask which
