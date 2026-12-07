@@ -199,7 +199,7 @@ export JIRA_BASE_URL="https://rideflux.atlassian.net"
   ticket; always pass it when generating an update, see below).
 - Output sections: the requested meeting's tickets, **Ambiguous** (ask the user),
   **Excluded** (the other meeting's tickets, with the classification reason), and
-  **Dropped**. Ambiguous and Excluded are empty for VVSW while the VVP daily is paused,
+  **Dropped** (only with `-v`). Ambiguous and Excluded are empty for VVSW while the VVP daily is paused,
   since those tickets are folded in.
 - Each ticket line is `- KEY: summary [STATUS] — <MM-DD HH:MM> <event>`, with the
   reconciled status (`[DONE]` if a PR merged) and when the work happened (KST): the

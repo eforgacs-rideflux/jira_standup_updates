@@ -618,8 +618,9 @@ def render_text(meeting: str, fmt: Optional[str], today: date, cutoff: datetime,
     if groups[other]:
         out += ["", f"== Excluded: {other.upper()} work ({len(groups[other])}) =="]
         out += [f"- {t.key}: {t.summary} ({t.category_reason})" for t in groups[other]]
-    out += ["", f"== Dropped ({len(bundle['dropped'])}) =="]
-    out += [f"- {t.key} [{t.jira_status}] {reason}" for t, reason in bundle["dropped"]]
+    if verbose:
+        out += ["", f"== Dropped ({len(bundle['dropped'])}) =="]
+        out += [f"- {t.key} [{t.jira_status}] {reason}" for t, reason in bundle["dropped"]]
     return "\n".join(out)
 
 
