@@ -200,6 +200,9 @@ export JIRA_BASE_URL="https://rideflux.atlassian.net"
   **Excluded** (the other meeting's tickets, with the classification reason), and
   **Dropped**. Ambiguous and Excluded are empty for VVSW while the VVP daily is paused,
   since those tickets are folded in.
+- Each ticket's `in window:` line lists its timestamped events since the cutoff (KST):
+  creation, Jira status moves, the last commit per PR, merges. Use it for the timestamp
+  on each bullet (see "Output format").
 - Each ticket line already shows the reconciled status (`[DONE]` if a PR merged), so use
   it as-is in the bullet list. Under it are the Jira status, PRs, merges since the
   cutoff, new commits, and **other people's PR feedback since the cutoff**. Read the
@@ -211,8 +214,11 @@ export JIRA_BASE_URL="https://rideflux.atlassian.net"
   automation (moved to `Release`), no-ops (`DONE → DONE`), or a **bulk status cleanup**.
   A cleanup is the same person moving 5+ tickets to a done-category status (`DONE`,
   `Canceled`, …) within 60 seconds, like the user closing out stale tickets. A single
-  ticket closed by hand is still reported, and so is anything with PR activity. It's
-  listed so you can spot-check it, not to report.
+  ticket closed by hand is still reported, and so is anything with PR activity. The
+  exception is a ticket whose only change is a Jira status move while all its PRs merged
+  before the cutoff (e.g. closing a ticket today for work merged last week). That work
+  belongs to an earlier update, so it's dropped too. The list is there for spot-checking,
+  not reporting.
 - `FLAG:` lines (e.g. a PR closed without merging) mean ask the user. See the rules
   above.
 - On Wednesdays (real date, no `--today`), the weekly run saves the snapshot used by
@@ -235,8 +241,16 @@ Every update has two parts, always printed in this order:
 One line per Jira ticket, **grouped by topic/theme**, in this format:
 
 ```
-- KEY: summary [STATUS]
+- KEY: summary [STATUS] — <when it happened, KST>
 ```
+
+Every bullet ends with a short timestamp showing the work falls inside the window, e.g.
+`— 12/4 16:50 머지`, `— 12/7 11:27 커밋, PR 리뷰 중`, `— 12/3 16:32 시작, 12/7 13:42까지
+리뷰 반영 커밋`. Take it from the ticket's `in window:` line and pick the event that
+matters (usually the merge; for open work, the latest commit plus "PR 리뷰 중"). People
+have asked whether every listed ticket really happened since the last meeting, and the
+timestamps answer that. Start the posted list with `(지난 미팅 M/D HH:MM 이후)`. The
+spoken update doesn't need timestamps.
 
 Group by theme/project area (e.g. Jenkins infra, SAD CR automation, GitHub/Slack
 notification work, RTV bugs, docs, etc.) rather than raw `updated` order or status. This
@@ -306,7 +320,7 @@ instead of having the user copy-paste it:
   `update_content` (anchor `old_str` on the end of the previous person's toggle, not
   `replace_content` — the page is huge). Contents: first line `에디`, then the
   topic-grouped bullet list only, formatted like previous weeks — a plain topic-label
-  line, blank line, then `- KEY: summary [STATUS]` bullets, with Notion markdown escapes
+  line, blank line, then `- KEY: summary [STATUS] — <timestamp>` bullets, with Notion markdown escapes
   (`\_`, `\[`, `\]`, `\*`). Wrap filenames that look like domains (`foo.launch.py`,
   `librf_rti.so`) in backticks, or Notion auto-links them (which also breaks later
   `old_str` matches).

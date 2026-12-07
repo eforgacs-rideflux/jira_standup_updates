@@ -121,6 +121,7 @@ class PR:
     closed_at: Optional[datetime]
     keys: List[str]
     commits_since: List[str] = field(default_factory=list)
+    commit_times: List[datetime] = field(default_factory=list)  # parallel to commits_since
     feedback: List[str] = field(default_factory=list)
 
     @property
@@ -138,6 +139,7 @@ class Ticket:
     parent_key: Optional[str]
     parent_summary: Optional[str]
     histories: List[Dict]
+    created: Optional[datetime] = None
     prs: List[PR] = field(default_factory=list)
     source: str = "jira"  # "jira" or "github" (pulled in by PR activity only)
     status: str = ""
@@ -221,9 +223,21 @@ def find_bulk_transitions(
     return bulk
 
 
+def is_status_only_history(h: Dict) -> bool:
+    return all(is_noise_change(i) or i.get("field") == "status" for i in h.get("items", []))
+
+
+def merged_before(prs: List[PR], cutoff: datetime) -> Optional[datetime]:
+    """Latest merge time if the ticket has PRs and every one merged before the cutoff, else None."""
+    if not prs or any(p.state != "merged" or not p.closed_at or p.closed_at >= cutoff for p in prs):
+        return None
+    return max(p.closed_at for p in prs)
+
+
 def drop_reason(
     histories: List[Dict], cutoff: datetime, has_pr_activity: bool,
     done_status_ids: Set[str] = frozenset(), bulk_transitions: Set[Tuple[str, str]] = frozenset(),
+    prs_merged_before: Optional[datetime] = None,
 ) -> Optional[str]:
     """Why a ticket's changes since the cutoff aren't worth reporting, or None to keep it."""
     if has_pr_activity:
@@ -235,7 +249,35 @@ def drop_reason(
         return "release automation / no-op changes only"
     if all(is_noise_history(h) or done_transition(h, done_status_ids) in bulk_transitions for h in recent):
         return "bulk status cleanup"
+    if prs_merged_before and all(is_status_only_history(h) for h in recent):
+        return (f"only a Jira status change; its PRs all merged before the cutoff "
+                f"(last {prs_merged_before.astimezone(KST):%m-%d %H:%M})")
     return None
+
+
+def fmt_kst(dt: datetime) -> str:
+    return f"{dt.astimezone(KST):%m-%d %H:%M}"
+
+
+def activity_in_window(t: Ticket, cutoff: datetime) -> List[str]:
+    """Timestamped events since the cutoff, oldest first: proof the ticket belongs in this update."""
+    events = []  # (time, text)
+    if t.created and t.created >= cutoff:
+        events.append((t.created, "created"))
+    for h in t.histories:
+        when = parse_dt(h["created"])
+        if when < cutoff:
+            continue
+        for i in h.get("items", []):
+            if i.get("field") == "status" and not is_noise_change(i):
+                events.append((when, f"Jira {i.get('fromString')} -> {i.get('toString')}"))
+    for p in t.prs:
+        if p.commit_times:
+            n = len(p.commit_times)
+            events.append((max(p.commit_times), f"{p.ref} {n} commit{'s' if n > 1 else ''} (last)"))
+        if p.closed_at and p.closed_at >= cutoff:
+            events.append((p.closed_at, f"{p.ref} {p.state}"))
+    return [f"{fmt_kst(when)} {text}" for when, text in sorted(events, key=lambda e: e[0])]
 
 
 def has_pr_activity(pr: PR, cutoff: datetime) -> bool:
@@ -295,8 +337,10 @@ def fill_pr_activity(pr: PR, cutoff: datetime, me: str) -> None:
     line_comments = gh_json(["api", "--paginate", f"repos/{full}/pulls/{pr.number}/comments"]) or []
 
     for c in data.get("commits", []):
-        if parse_dt(c["committedDate"]) >= cutoff:
+        committed = parse_dt(c["committedDate"])
+        if committed >= cutoff:
             pr.commits_since.append(c["messageHeadline"])
+            pr.commit_times.append(committed)
 
     entries = []
     for r in data.get("reviews", []):
@@ -351,7 +395,7 @@ def fetch_done_status_ids(session: requests.Session, base_url: str) -> Set[str]:
 def fetch_tickets(session: requests.Session, base_url: str, jql: str, source: str) -> List[Ticket]:
     issues = jira_search_jql(
         session, base_url, jql,
-        fields=["summary", "status", "issuetype", "parent"],
+        fields=["summary", "status", "issuetype", "parent", "created"],
         expand="changelog",
     )
     tickets = []
@@ -368,6 +412,7 @@ def fetch_tickets(session: requests.Session, base_url: str, jql: str, source: st
             parent_key=parent.get("key"),
             parent_summary=(parent.get("fields") or {}).get("summary"),
             histories=(it.get("changelog") or {}).get("histories", []),
+            created=parse_dt(f.get("created")),
             source=source,
         ))
     return tickets
@@ -414,7 +459,8 @@ def build_bundle(meeting: str, cutoff: datetime, me: str) -> Dict:
         if t.issue_type == "Epic":
             dropped.append((t, "epic"))
             continue
-        reason = drop_reason(t.histories, cutoff, activity, done_status_ids, bulk_transitions)
+        reason = drop_reason(t.histories, cutoff, activity, done_status_ids, bulk_transitions,
+                             merged_before(t.prs, cutoff))
         if reason:
             dropped.append((t, reason))
             continue
@@ -504,6 +550,8 @@ def apply_weekly_dedupe(bundle: Dict, snapshot: Dict) -> None:
 def ticket_to_dict(t: Ticket, cutoff: datetime) -> Dict:
     d = asdict(t)
     d.pop("histories")
+    d["created"] = t.created.isoformat() if t.created else None
+    d["activity_in_window"] = activity_in_window(t, cutoff)
     d["prs"] = [
         {
             "ref": p.ref, "title": p.title, "state": p.state, "url": p.url,
@@ -524,6 +572,8 @@ def render_ticket(t: Ticket, cutoff: datetime) -> List[str]:
     if t.prs:
         meta.append("PRs: " + ", ".join(f"{p.ref} {p.state}" for p in t.prs))
     lines.append("    " + " | ".join(meta))
+    activity = activity_in_window(t, cutoff)
+    lines.append("    in window: " + ("; ".join(activity) if activity else "(no timestamped activity)"))
     for p in t.prs:
         if p.closed_at and p.closed_at >= cutoff:
             lines.append(f"    {p.ref} {p.state} {p.closed_at.astimezone(KST):%m-%d %H:%M}")
