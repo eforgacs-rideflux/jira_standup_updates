@@ -259,25 +259,30 @@ def fmt_kst(dt: datetime) -> str:
     return f"{dt.astimezone(KST):%m-%d %H:%M}"
 
 
-def activity_in_window(t: Ticket, cutoff: datetime) -> List[str]:
-    """Timestamped events since the cutoff, oldest first: proof the ticket belongs in this update."""
-    events = []  # (time, text)
-    if t.created and t.created >= cutoff:
-        events.append((t.created, "created"))
+def last_activity(t: Ticket, cutoff: datetime) -> str:
+    """When the ticket's work happened since the cutoff (KST), shown next to the ticket.
+
+    Prefers the latest merge, then the latest commit, then the latest Jira status move or
+    creation. A later Jira-only change (e.g. moving a merged ticket to DONE) doesn't win
+    over the merge, since the merge is when the work happened.
+    """
+    merges = [p.closed_at for p in t.prs if p.state == "merged" and p.closed_at and p.closed_at >= cutoff]
+    if merges:
+        return f"{fmt_kst(max(merges))} merged"
+    commits = [c for p in t.prs for c in p.commit_times]
+    if commits:
+        still_open = any(p.state == "open" and p.commit_times for p in t.prs)
+        return f"{fmt_kst(max(commits))} commit" + (", PR open" if still_open else "")
+    jira = [(t.created, "created")] if t.created and t.created >= cutoff else []
     for h in t.histories:
         when = parse_dt(h["created"])
-        if when < cutoff:
-            continue
-        for i in h.get("items", []):
-            if i.get("field") == "status" and not is_noise_change(i):
-                events.append((when, f"Jira {i.get('fromString')} -> {i.get('toString')}"))
-    for p in t.prs:
-        if p.commit_times:
-            n = len(p.commit_times)
-            events.append((max(p.commit_times), f"{p.ref} {n} commit{'s' if n > 1 else ''} (last)"))
-        if p.closed_at and p.closed_at >= cutoff:
-            events.append((p.closed_at, f"{p.ref} {p.state}"))
-    return [f"{fmt_kst(when)} {text}" for when, text in sorted(events, key=lambda e: e[0])]
+        if when >= cutoff:
+            jira += [(when, f"-> {i.get('toString')}") for i in h.get("items", [])
+                     if i.get("field") == "status" and not is_noise_change(i)]
+    if jira:
+        when, text = max(jira, key=lambda e: e[0])
+        return f"{fmt_kst(when)} {text}"
+    return "no timestamped activity"
 
 
 def has_pr_activity(pr: PR, cutoff: datetime) -> bool:
@@ -551,7 +556,7 @@ def ticket_to_dict(t: Ticket, cutoff: datetime) -> Dict:
     d = asdict(t)
     d.pop("histories")
     d["created"] = t.created.isoformat() if t.created else None
-    d["activity_in_window"] = activity_in_window(t, cutoff)
+    d["last_activity"] = last_activity(t, cutoff)
     d["prs"] = [
         {
             "ref": p.ref, "title": p.title, "state": p.state, "url": p.url,
@@ -564,34 +569,31 @@ def ticket_to_dict(t: Ticket, cutoff: datetime) -> Dict:
     return d
 
 
-def render_ticket(t: Ticket, cutoff: datetime) -> List[str]:
-    lines = [f"- {t.key}: {t.summary} [{t.status}]"]
-    meta = [f"jira: {t.jira_status}"]
-    if t.source == "github":
-        meta.append("pulled in by PR activity (Jira not updated)")
-    if t.prs:
-        meta.append("PRs: " + ", ".join(f"{p.ref} {p.state}" for p in t.prs))
-    lines.append("    " + " | ".join(meta))
-    activity = activity_in_window(t, cutoff)
-    lines.append("    " + ("; ".join(activity) if activity else "(no timestamped activity)"))
-    for p in t.prs:
-        if p.closed_at and p.closed_at >= cutoff:
-            lines.append(f"    {p.ref} {p.state} {p.closed_at.astimezone(KST):%m-%d %H:%M}")
-        if p.commits_since:
-            lines.append(f"    {p.ref} commits since cutoff: {len(p.commits_since)} (latest: {p.commits_since[-1]})")
-        for fb in p.feedback:
-            lines.append(f"    {p.ref} feedback: {fb}")
+def render_ticket(t: Ticket, cutoff: datetime, verbose: bool = False) -> List[str]:
+    lines = [f"- {t.key}: {t.summary} [{t.status}] — {last_activity(t, cutoff)}"]
+    if verbose:
+        meta = [f"jira: {t.jira_status}"]
+        if t.source == "github":
+            meta.append("pulled in by PR activity (Jira not updated)")
+        if t.prs:
+            meta.append("PRs: " + ", ".join(f"{p.ref} {p.state}" for p in t.prs))
+        lines.append("    " + " | ".join(meta))
+        for p in t.prs:
+            if p.commits_since:
+                lines.append(f"    {p.ref} commits since cutoff: {len(p.commits_since)} (latest: {p.commits_since[-1]})")
+            for fb in p.feedback:
+                lines.append(f"    {p.ref} feedback: {fb}")
     for flag in t.flags:
         lines.append(f"    FLAG: {flag}")
     if t.since_weekly:
         lines.append(f"    in Wednesday weekly; since then: {'; '.join(t.since_weekly)}")
-    if t.folded_from:
+    if verbose and t.folded_from:
         lines.append(f"    folded in from {t.folded_from.upper()} ({t.category_reason})")
     return lines
 
 
 def render_text(meeting: str, fmt: Optional[str], today: date, cutoff: datetime,
-                warnings: List[str], notes: List[str], bundle: Dict) -> str:
+                warnings: List[str], notes: List[str], bundle: Dict, verbose: bool = False) -> str:
     label = "VVP daily" if meeting == "vvp" else f"VVSW {fmt}"
     out = [
         f"Meeting: {label} ({today:%a %Y-%m-%d})",
@@ -605,11 +607,11 @@ def render_text(meeting: str, fmt: Optional[str], today: date, cutoff: datetime,
 
     out += ["", f"== {meeting.upper()} ({len(groups[meeting])}) =="]
     for t in groups[meeting]:
-        out += render_ticket(t, cutoff)
+        out += render_ticket(t, cutoff, verbose)
     if groups["ambiguous"]:
         out += ["", f"== Ambiguous: ask the user ({len(groups['ambiguous'])}) =="]
         for t in groups["ambiguous"]:
-            out += render_ticket(t, cutoff) + [f"    reason: {t.category_reason}"]
+            out += render_ticket(t, cutoff, verbose) + [f"    reason: {t.category_reason}"]
     if bundle["covered"]:
         out += ["", f"== Covered by Wednesday weekly, unchanged: don't report ({len(bundle['covered'])}) =="]
         out += [f"- {t.key}: {t.summary} [{t.status}]" for t in bundle["covered"]]
@@ -633,6 +635,8 @@ def main() -> int:
     parser.add_argument("--day-off", type=date.fromisoformat, action="append", default=[],
                         help="Team/company day off to skip as a meeting day (repeatable).")
     parser.add_argument("--json", action="store_true", help="Print JSON instead of text.")
+    parser.add_argument("-v", "--verbose", action="store_true",
+                        help="Show Jira status, PRs, commits and reviewer feedback under each ticket.")
     args = parser.parse_args()
 
     today = args.today or datetime.now(KST).date()
@@ -689,7 +693,7 @@ def main() -> int:
             "dropped": [{"key": t.key, "jira_status": t.jira_status, "reason": r} for t, r in bundle["dropped"]],
         }, ensure_ascii=False, indent=2))
     else:
-        print(render_text(args.meeting, fmt, today, cutoff, warnings, notes, bundle))
+        print(render_text(args.meeting, fmt, today, cutoff, warnings, notes, bundle, args.verbose))
     return 0
 
 

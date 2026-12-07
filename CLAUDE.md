@@ -189,23 +189,25 @@ if [ -f ~/.jira_env ]; then source ~/.jira_env; fi
 export JIRA_EMAIL="${JIRA_ID}"
 export JIRA_API_TOKEN="${JIRA_TOKEN}"
 export JIRA_BASE_URL="https://rideflux.atlassian.net"
-.venv/bin/python standup.py --meeting vvsw   # or --meeting vvp
+.venv/bin/python standup.py --meeting vvsw -v   # or --meeting vvp
 ```
 
 - Options: `--meeting` defaults to `vvsw`; `--split-vvp` (see "VVSW vs. VVP");
   `--format daily|weekly` (VVSW; required on Fridays), `--day-off YYYY-MM-DD`
   (repeatable, for team days off the user mentions), `--today YYYY-MM-DD` (pretend
-  date), `--json` (machine-readable output).
+  date), `--json` (machine-readable output), `-v`/`--verbose` (details under each
+  ticket; always pass it when generating an update, see below).
 - Output sections: the requested meeting's tickets, **Ambiguous** (ask the user),
   **Excluded** (the other meeting's tickets, with the classification reason), and
   **Dropped**. Ambiguous and Excluded are empty for VVSW while the VVP daily is paused,
   since those tickets are folded in.
-- The line under each ticket's `jira: …` line lists its timestamped events since the cutoff (KST):
-  creation, Jira status moves, the last commit per PR, merges. Use it for the timestamp
-  on each bullet (see "Output format").
-- Each ticket line already shows the reconciled status (`[DONE]` if a PR merged), so use
-  it as-is in the bullet list. Under it are the Jira status, PRs, merges since the
-  cutoff, new commits, and **other people's PR feedback since the cutoff**. Read the
+- Each ticket line is `- KEY: summary [STATUS] — <MM-DD HH:MM> <event>`, with the
+  reconciled status (`[DONE]` if a PR merged) and when the work happened (KST): the
+  latest merge, else the latest commit, else the latest Jira status move. Use both as-is
+  in the bullet list (see "Output format"). Without `-v` that line, plus any `FLAG:`, is
+  all it prints; the user runs it that way.
+- With `-v`, under each ticket are the Jira status, PRs, new commits, and **other
+  people's PR feedback since the cutoff**. Read the
   feedback: a reviewer questioning the approach is worth raising in the update or with
   the user.
 - Tickets marked `pulled in by PR activity` have no Jira update since the cutoff but
@@ -246,8 +248,8 @@ One line per Jira ticket, **grouped by topic/theme**, in this format:
 
 Every bullet ends with a short timestamp showing the work falls inside the window, e.g.
 `— 12/4 16:50 머지`, `— 12/7 11:27 커밋, PR 리뷰 중`, `— 12/3 16:32 시작, 12/7 13:42까지
-리뷰 반영 커밋`. Take it from that line and pick the event that
-matters (usually the merge; for open work, the latest commit plus "PR 리뷰 중"). People
+리뷰 반영 커밋`. Take it from the time at the end of the script's ticket line (`merged`
+→ 머지; `commit, PR open` → 커밋, PR 리뷰 중). People
 have asked whether every listed ticket really happened since the last meeting, and the
 timestamps answer that. Start the posted list with `(지난 미팅 M/D HH:MM 이후)`. The
 spoken update doesn't need timestamps.

@@ -4,7 +4,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 from standup import (
-    KST, PR, Ticket, activity_in_window, apply_weekly_dedupe, changes_since_weekly, classify, compute_cutoff,
+    KST, PR, Ticket, last_activity, apply_weekly_dedupe, changes_since_weekly, classify, compute_cutoff,
     drop_reason, effective_status, merged_before, find_bulk_transitions, fold_into_vvsw, has_pr_activity, load_weekly_snapshot, one_line,
     save_weekly_snapshot, weekly_between,
 )
@@ -309,23 +309,28 @@ class StatusOnlyAfterEarlierMergeTest(unittest.TestCase):
         self.assertIsNone(drop_reason([self.close], self.cutoff, False))
 
 
-class ActivityInWindowTest(unittest.TestCase):
-    def test_events_sorted_and_filtered(self):
-        cutoff = kst(2026, 12, 3, 13, 50)
-        merged = pr("merged", closed_at=kst(2026, 12, 4, 16, 50), commits=["a", "b"], number=7)
-        merged.commit_times = [kst(2026, 12, 3, 15, 0), kst(2026, 12, 4, 10, 0)]
-        old = pr("merged", closed_at=kst(2026, 11, 30, 9, 0), number=8)
-        t = ticket("VV-1", prs=[merged, old])
-        t.created = kst(2026, 12, 3, 14, 7)
+class LastActivityTest(unittest.TestCase):
+    cutoff = kst(2026, 12, 3, 13, 50)
+
+    def test_merge_beats_later_jira_close(self):
+        merged = pr("merged", closed_at=kst(2026, 12, 4, 16, 50))
+        merged.commit_times = [kst(2026, 12, 3, 15, 0)]
+        t = ticket("VV-1", prs=[merged, pr("merged", closed_at=kst(2026, 11, 30, 9, 0), number=2)])
+        t.histories = [history("2026-12-07T11:38:00.000+0900",
+                               {"field": "status", "fromString": "IN PROGRESS", "toString": "DONE"})]
+        self.assertEqual(last_activity(t, self.cutoff), "12-04 16:50 merged")
+
+    def test_open_pr_commit(self):
+        p = pr("open", commits=["a"])
+        p.commit_times = [kst(2026, 12, 7, 11, 27)]
+        self.assertEqual(last_activity(ticket("VV-1", prs=[p]), self.cutoff), "12-07 11:27 commit, PR open")
+
+    def test_jira_only(self):
+        t = ticket("VV-1")
+        t.created = kst(2026, 12, 3, 16, 32)
         t.histories = [
-            history("2026-12-03T14:10:00.000+0900",
-                    {"field": "status", "fromString": "Selected for Development", "toString": "IN PROGRESS"}),
-            history("2026-12-04T17:00:00.000+0900", {"field": "status", "fromString": "DONE", "toString": "DONE"}),
-            history("2026-12-01T10:00:00.000+0900", {"field": "status", "fromString": "a", "toString": "b"}),
+            history("2026-12-03T16:48:00.000+0900", {"field": "status", "fromString": "a", "toString": "IN PROGRESS"}),
+            history("2026-12-04T09:00:00.000+0900", {"field": "status", "fromString": "DONE", "toString": "DONE"}),
         ]
-        self.assertEqual(activity_in_window(t, cutoff), [
-            "12-03 14:07 created",
-            "12-03 14:10 Jira Selected for Development -> IN PROGRESS",
-            "12-04 10:00 RideFluxSW#7 2 commits (last)",
-            "12-04 16:50 RideFluxSW#7 merged",
-        ])
+        self.assertEqual(last_activity(t, self.cutoff), "12-03 16:48 -> IN PROGRESS")
+        self.assertEqual(last_activity(ticket("VV-2"), self.cutoff), "no timestamped activity")
