@@ -200,7 +200,7 @@ export JIRA_BASE_URL="https://rideflux.atlassian.net"
   **Excluded** (the other meeting's tickets, with the classification reason), and
   **Dropped**. Ambiguous and Excluded are empty for VVSW while the VVP daily is paused,
   since those tickets are folded in.
-- Each ticket's second line lists its timestamped events since the cutoff (KST):
+- The line under each ticket's `jira: …` line lists its timestamped events since the cutoff (KST):
   creation, Jira status moves, the last commit per PR, merges. Use it for the timestamp
   on each bullet (see "Output format").
 - Each ticket line already shows the reconciled status (`[DONE]` if a PR merged), so use
