@@ -87,9 +87,12 @@ generated without the script, or on another machine):
 them again (if ever). Until the user says they're back:
 
 - Only generate VVSW updates. Any request for an "update" means VVSW.
-- Don't drop VVP work: it now has no other standup. Run `standup.py --meeting vvsw` and
-  fold any tickets from its **Excluded** (VVP) section into the VVSW update as usual. If
-  one looks like it belongs to the VVP team rather than to the user's own work, ask.
+- Don't drop VVP work: it now has no other standup, and it's usually a small part of the
+  user's work. `standup.py` folds VVP and ambiguous tickets into the VVSW list while
+  `VVP_STANDUP_PAUSED = True`, marked `folded in from VVP (reason)`; report them like any
+  other VVSW ticket. If one looks like it belongs to the VVP team rather than to the
+  user's own work, ask. When the VVP daily resumes, set `VVP_STANDUP_PAUSED = False`
+  (`--split-vvp` restores the split for a single run).
 - The rules and the VVP schedule below are kept for when the VVP daily resumes.
 
 When the user attends both: the VVSW one (the format in this file) and the VVP daily
@@ -189,12 +192,14 @@ export JIRA_BASE_URL="https://rideflux.atlassian.net"
 .venv/bin/python standup.py --meeting vvsw   # or --meeting vvp
 ```
 
-- Options: `--format daily|weekly` (VVSW; required on Fridays), `--day-off YYYY-MM-DD`
+- Options: `--meeting` defaults to `vvsw`; `--split-vvp` (see "VVSW vs. VVP");
+  `--format daily|weekly` (VVSW; required on Fridays), `--day-off YYYY-MM-DD`
   (repeatable, for team days off the user mentions), `--today YYYY-MM-DD` (pretend
   date), `--json` (machine-readable output).
 - Output sections: the requested meeting's tickets, **Ambiguous** (ask the user),
   **Excluded** (the other meeting's tickets, with the classification reason), and
-  **Dropped**.
+  **Dropped**. Ambiguous and Excluded are empty for VVSW while the VVP daily is paused,
+  since those tickets are folded in.
 - Each ticket line already shows the reconciled status (`[DONE]` if a PR merged), so use
   it as-is in the bullet list. Under it are the Jira status, PRs, merges since the
   cutoff, new commits, and **other people's PR feedback since the cutoff**. Read the

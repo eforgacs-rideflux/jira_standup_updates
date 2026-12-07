@@ -51,6 +51,10 @@ VVP_DAYS = {0, 1, 2, 3, 4}
 VVP_REPOS = {"RFVVPlatform"}
 VVP_PARENT_KEYS = {"VV-2982", "VV-3453"}
 VVP_TEXT_RE = re.compile(r"\[RF-VVP\]|VVP")
+# The user isn't attending the VVP daily for now (since 2026-12-07), so VVP and
+# ambiguous tickets have no other standup: fold them into the VVSW update.
+# Set to False (or pass --split-vvp) once the VVP daily resumes.
+VVP_STANDUP_PAUSED = True
 JIRA_KEY_RE = re.compile(r"\b(VV-\d+)\b")
 
 RELEASE_STATUS = "Release"
@@ -141,6 +145,7 @@ class Ticket:
     category_reason: str = ""
     flags: List[str] = field(default_factory=list)
     since_weekly: Optional[List[str]] = None  # changes since the Wednesday weekly reported it
+    folded_from: str = ""  # original category ("vvp"/"ambiguous") if folded into VVSW
 
 
 # --------------------------------------------------------------------------- rules
@@ -438,6 +443,14 @@ def snapshot_path(wednesday: date, directory: Path = SNAPSHOT_DIR) -> Path:
     return directory / f"{wednesday.isoformat()}.json"
 
 
+def fold_into_vvsw(tickets: List[Ticket]) -> None:
+    """Re-categorize VVP and ambiguous tickets as VVSW, keeping the original category visible."""
+    for t in tickets:
+        if t.category in ("vvp", "ambiguous"):
+            t.folded_from = t.category
+            t.category = "vvsw"
+
+
 def save_weekly_snapshot(wednesday: date, tickets: List[Ticket], directory: Path = SNAPSHOT_DIR) -> Path:
     path = snapshot_path(wednesday, directory)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -522,6 +535,8 @@ def render_ticket(t: Ticket, cutoff: datetime) -> List[str]:
         lines.append(f"    FLAG: {flag}")
     if t.since_weekly:
         lines.append(f"    in Wednesday weekly; since then: {'; '.join(t.since_weekly)}")
+    if t.folded_from:
+        lines.append(f"    folded in from {t.folded_from.upper()} ({t.category_reason})")
     return lines
 
 
@@ -548,8 +563,9 @@ def render_text(meeting: str, fmt: Optional[str], today: date, cutoff: datetime,
     if bundle["covered"]:
         out += ["", f"== Covered by Wednesday weekly, unchanged: don't report ({len(bundle['covered'])}) =="]
         out += [f"- {t.key}: {t.summary} [{t.status}]" for t in bundle["covered"]]
-    out += ["", f"== Excluded: {other.upper()} work ({len(groups[other])}) =="]
-    out += [f"- {t.key}: {t.summary} ({t.category_reason})" for t in groups[other]]
+    if groups[other]:
+        out += ["", f"== Excluded: {other.upper()} work ({len(groups[other])}) =="]
+        out += [f"- {t.key}: {t.summary} ({t.category_reason})" for t in groups[other]]
     out += ["", f"== Dropped ({len(bundle['dropped'])}) =="]
     out += [f"- {t.key} [{t.jira_status}] {reason}" for t, reason in bundle["dropped"]]
     return "\n".join(out)
@@ -557,7 +573,9 @@ def render_text(meeting: str, fmt: Optional[str], today: date, cutoff: datetime,
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Collect standup data for the VVSW or VVP meeting.")
-    parser.add_argument("--meeting", choices=["vvsw", "vvp"], required=True)
+    parser.add_argument("--meeting", choices=["vvsw", "vvp"], default="vvsw")
+    parser.add_argument("--split-vvp", action="store_true",
+                        help="VVSW only: exclude VVP work even while the VVP daily is paused.")
     parser.add_argument("--format", choices=["daily", "weekly"],
                         help="VVSW only: override the format (required on Fridays).")
     parser.add_argument("--today", type=date.fromisoformat,
@@ -587,6 +605,12 @@ def main() -> int:
         return 1
 
     notes = []
+    if args.meeting == "vvp" and VVP_STANDUP_PAUSED:
+        warnings.append("the VVP daily is paused (VVP_STANDUP_PAUSED): VVP work is folded into VVSW updates")
+    if args.meeting == "vvsw" and VVP_STANDUP_PAUSED and not args.split_vvp:
+        fold_into_vvsw(bundle["tickets"])
+        if any(t.folded_from for t in bundle["tickets"]):
+            notes.append("VVP daily paused: VVP/ambiguous tickets folded into VVSW (marked 'folded in from')")
     if args.meeting == "vvsw" and fmt == "weekly" and today.weekday() == 2 and not args.today:
         vvsw = [t for t in bundle["tickets"] if t.category == "vvsw"]
         notes.append(f"Saved weekly snapshot: {save_weekly_snapshot(today, vvsw)}")

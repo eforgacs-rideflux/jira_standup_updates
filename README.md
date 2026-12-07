@@ -23,7 +23,7 @@ export JIRA_EMAIL="${JIRA_ID}"
 export JIRA_API_TOKEN="${JIRA_TOKEN}"
 export JIRA_BASE_URL="https://rideflux.atlassian.net"
 
-.venv/bin/python standup.py --meeting vvsw     # or --meeting vvp
+.venv/bin/python standup.py                     # VVSW (default); VVP daily paused, VVP work folded in
 .venv/bin/python jira_standup.py --days 7      # ad-hoc listing
 ```
 
