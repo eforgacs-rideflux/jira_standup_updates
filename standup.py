@@ -573,7 +573,7 @@ def render_ticket(t: Ticket, cutoff: datetime) -> List[str]:
         meta.append("PRs: " + ", ".join(f"{p.ref} {p.state}" for p in t.prs))
     lines.append("    " + " | ".join(meta))
     activity = activity_in_window(t, cutoff)
-    lines.append("    in window: " + ("; ".join(activity) if activity else "(no timestamped activity)"))
+    lines.append("    " + ("; ".join(activity) if activity else "(no timestamped activity)"))
     for p in t.prs:
         if p.closed_at and p.closed_at >= cutoff:
             lines.append(f"    {p.ref} {p.state} {p.closed_at.astimezone(KST):%m-%d %H:%M}")

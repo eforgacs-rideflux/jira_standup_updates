@@ -200,7 +200,7 @@ export JIRA_BASE_URL="https://rideflux.atlassian.net"
   **Excluded** (the other meeting's tickets, with the classification reason), and
   **Dropped**. Ambiguous and Excluded are empty for VVSW while the VVP daily is paused,
   since those tickets are folded in.
-- Each ticket's `in window:` line lists its timestamped events since the cutoff (KST):
+- Each ticket's second line lists its timestamped events since the cutoff (KST):
   creation, Jira status moves, the last commit per PR, merges. Use it for the timestamp
   on each bullet (see "Output format").
 - Each ticket line already shows the reconciled status (`[DONE]` if a PR merged), so use
@@ -246,7 +246,7 @@ One line per Jira ticket, **grouped by topic/theme**, in this format:
 
 Every bullet ends with a short timestamp showing the work falls inside the window, e.g.
 `— 12/4 16:50 머지`, `— 12/7 11:27 커밋, PR 리뷰 중`, `— 12/3 16:32 시작, 12/7 13:42까지
-리뷰 반영 커밋`. Take it from the ticket's `in window:` line and pick the event that
+리뷰 반영 커밋`. Take it from that line and pick the event that
 matters (usually the merge; for open work, the latest commit plus "PR 리뷰 중"). People
 have asked whether every listed ticket really happened since the last meeting, and the
 timestamps answer that. Start the posted list with `(지난 미팅 M/D HH:MM 이후)`. The
