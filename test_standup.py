@@ -4,8 +4,8 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 from standup import (
-    KST, PR, Ticket, apply_weekly_dedupe, changes_since_weekly, classify, compute_cutoff,
-    drop_reason, effective_status, find_bulk_transitions, fold_into_vvsw, has_pr_activity, load_weekly_snapshot, one_line,
+    KST, PR, Ticket, last_activity, apply_weekly_dedupe, changes_since_weekly, classify, compute_cutoff,
+    drop_reason, effective_status, merged_before, find_bulk_transitions, fold_into_vvsw, has_pr_activity, load_weekly_snapshot, one_line,
     save_weekly_snapshot, weekly_between,
 )
 
@@ -282,3 +282,55 @@ class FoldTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StatusOnlyAfterEarlierMergeTest(unittest.TestCase):
+    cutoff = kst(2026, 12, 3, 13, 50)
+    close = history("2026-12-07T13:37:00.000+0900",
+                    {"field": "status", "fromString": "IN PROGRESS", "toString": "DONE", "to": "10002"})
+
+    def test_merged_before(self):
+        old = pr("merged", closed_at=kst(2026, 11, 30, 9, 54))
+        self.assertEqual(merged_before([old], self.cutoff), kst(2026, 11, 30, 9, 54))
+        self.assertIsNone(merged_before([], self.cutoff))
+        self.assertIsNone(merged_before([old, pr("open", number=2)], self.cutoff))
+        self.assertIsNone(merged_before([pr("merged", closed_at=kst(2026, 12, 4, 9, 0))], self.cutoff))
+
+    def test_status_change_after_earlier_merge_is_dropped(self):
+        reason = drop_reason([self.close], self.cutoff, False, prs_merged_before=kst(2026, 11, 30, 9, 54))
+        self.assertIn("merged before the cutoff (last 11-30 09:54)", reason)
+
+    def test_other_edit_keeps_ticket(self):
+        edit = history("2026-12-07T13:38:00.000+0900", {"field": "description", "fromString": "a", "toString": "b"})
+        self.assertIsNone(drop_reason([self.close, edit], self.cutoff, False,
+                                      prs_merged_before=kst(2026, 11, 30, 9, 54)))
+
+    def test_no_prs_close_is_kept(self):
+        self.assertIsNone(drop_reason([self.close], self.cutoff, False))
+
+
+class LastActivityTest(unittest.TestCase):
+    cutoff = kst(2026, 12, 3, 13, 50)
+
+    def test_merge_beats_later_jira_close(self):
+        merged = pr("merged", closed_at=kst(2026, 12, 4, 16, 50))
+        merged.commit_times = [kst(2026, 12, 3, 15, 0)]
+        t = ticket("VV-1", prs=[merged, pr("merged", closed_at=kst(2026, 11, 30, 9, 0), number=2)])
+        t.histories = [history("2026-12-07T11:38:00.000+0900",
+                               {"field": "status", "fromString": "IN PROGRESS", "toString": "DONE"})]
+        self.assertEqual(last_activity(t, self.cutoff), "12-04 16:50 merged")
+
+    def test_open_pr_commit(self):
+        p = pr("open", commits=["a"])
+        p.commit_times = [kst(2026, 12, 7, 11, 27)]
+        self.assertEqual(last_activity(ticket("VV-1", prs=[p]), self.cutoff), "12-07 11:27 commit, PR open")
+
+    def test_jira_only(self):
+        t = ticket("VV-1")
+        t.created = kst(2026, 12, 3, 16, 32)
+        t.histories = [
+            history("2026-12-03T16:48:00.000+0900", {"field": "status", "fromString": "a", "toString": "IN PROGRESS"}),
+            history("2026-12-04T09:00:00.000+0900", {"field": "status", "fromString": "DONE", "toString": "DONE"}),
+        ]
+        self.assertEqual(last_activity(t, self.cutoff), "12-03 16:48 -> IN PROGRESS")
+        self.assertEqual(last_activity(ticket("VV-2"), self.cutoff), "no timestamped activity")

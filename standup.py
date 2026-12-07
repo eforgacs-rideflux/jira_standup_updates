@@ -121,6 +121,7 @@ class PR:
     closed_at: Optional[datetime]
     keys: List[str]
     commits_since: List[str] = field(default_factory=list)
+    commit_times: List[datetime] = field(default_factory=list)  # parallel to commits_since
     feedback: List[str] = field(default_factory=list)
 
     @property
@@ -138,6 +139,7 @@ class Ticket:
     parent_key: Optional[str]
     parent_summary: Optional[str]
     histories: List[Dict]
+    created: Optional[datetime] = None
     prs: List[PR] = field(default_factory=list)
     source: str = "jira"  # "jira" or "github" (pulled in by PR activity only)
     status: str = ""
@@ -221,9 +223,21 @@ def find_bulk_transitions(
     return bulk
 
 
+def is_status_only_history(h: Dict) -> bool:
+    return all(is_noise_change(i) or i.get("field") == "status" for i in h.get("items", []))
+
+
+def merged_before(prs: List[PR], cutoff: datetime) -> Optional[datetime]:
+    """Latest merge time if the ticket has PRs and every one merged before the cutoff, else None."""
+    if not prs or any(p.state != "merged" or not p.closed_at or p.closed_at >= cutoff for p in prs):
+        return None
+    return max(p.closed_at for p in prs)
+
+
 def drop_reason(
     histories: List[Dict], cutoff: datetime, has_pr_activity: bool,
     done_status_ids: Set[str] = frozenset(), bulk_transitions: Set[Tuple[str, str]] = frozenset(),
+    prs_merged_before: Optional[datetime] = None,
 ) -> Optional[str]:
     """Why a ticket's changes since the cutoff aren't worth reporting, or None to keep it."""
     if has_pr_activity:
@@ -235,7 +249,40 @@ def drop_reason(
         return "release automation / no-op changes only"
     if all(is_noise_history(h) or done_transition(h, done_status_ids) in bulk_transitions for h in recent):
         return "bulk status cleanup"
+    if prs_merged_before and all(is_status_only_history(h) for h in recent):
+        return (f"only a Jira status change; its PRs all merged before the cutoff "
+                f"(last {prs_merged_before.astimezone(KST):%m-%d %H:%M})")
     return None
+
+
+def fmt_kst(dt: datetime) -> str:
+    return f"{dt.astimezone(KST):%m-%d %H:%M}"
+
+
+def last_activity(t: Ticket, cutoff: datetime) -> str:
+    """When the ticket's work happened since the cutoff (KST), shown next to the ticket.
+
+    Prefers the latest merge, then the latest commit, then the latest Jira status move or
+    creation. A later Jira-only change (e.g. moving a merged ticket to DONE) doesn't win
+    over the merge, since the merge is when the work happened.
+    """
+    merges = [p.closed_at for p in t.prs if p.state == "merged" and p.closed_at and p.closed_at >= cutoff]
+    if merges:
+        return f"{fmt_kst(max(merges))} merged"
+    commits = [c for p in t.prs for c in p.commit_times]
+    if commits:
+        still_open = any(p.state == "open" and p.commit_times for p in t.prs)
+        return f"{fmt_kst(max(commits))} commit" + (", PR open" if still_open else "")
+    jira = [(t.created, "created")] if t.created and t.created >= cutoff else []
+    for h in t.histories:
+        when = parse_dt(h["created"])
+        if when >= cutoff:
+            jira += [(when, f"-> {i.get('toString')}") for i in h.get("items", [])
+                     if i.get("field") == "status" and not is_noise_change(i)]
+    if jira:
+        when, text = max(jira, key=lambda e: e[0])
+        return f"{fmt_kst(when)} {text}"
+    return "no timestamped activity"
 
 
 def has_pr_activity(pr: PR, cutoff: datetime) -> bool:
@@ -295,8 +342,10 @@ def fill_pr_activity(pr: PR, cutoff: datetime, me: str) -> None:
     line_comments = gh_json(["api", "--paginate", f"repos/{full}/pulls/{pr.number}/comments"]) or []
 
     for c in data.get("commits", []):
-        if parse_dt(c["committedDate"]) >= cutoff:
+        committed = parse_dt(c["committedDate"])
+        if committed >= cutoff:
             pr.commits_since.append(c["messageHeadline"])
+            pr.commit_times.append(committed)
 
     entries = []
     for r in data.get("reviews", []):
@@ -351,7 +400,7 @@ def fetch_done_status_ids(session: requests.Session, base_url: str) -> Set[str]:
 def fetch_tickets(session: requests.Session, base_url: str, jql: str, source: str) -> List[Ticket]:
     issues = jira_search_jql(
         session, base_url, jql,
-        fields=["summary", "status", "issuetype", "parent"],
+        fields=["summary", "status", "issuetype", "parent", "created"],
         expand="changelog",
     )
     tickets = []
@@ -368,6 +417,7 @@ def fetch_tickets(session: requests.Session, base_url: str, jql: str, source: st
             parent_key=parent.get("key"),
             parent_summary=(parent.get("fields") or {}).get("summary"),
             histories=(it.get("changelog") or {}).get("histories", []),
+            created=parse_dt(f.get("created")),
             source=source,
         ))
     return tickets
@@ -414,7 +464,8 @@ def build_bundle(meeting: str, cutoff: datetime, me: str) -> Dict:
         if t.issue_type == "Epic":
             dropped.append((t, "epic"))
             continue
-        reason = drop_reason(t.histories, cutoff, activity, done_status_ids, bulk_transitions)
+        reason = drop_reason(t.histories, cutoff, activity, done_status_ids, bulk_transitions,
+                             merged_before(t.prs, cutoff))
         if reason:
             dropped.append((t, reason))
             continue
@@ -504,6 +555,8 @@ def apply_weekly_dedupe(bundle: Dict, snapshot: Dict) -> None:
 def ticket_to_dict(t: Ticket, cutoff: datetime) -> Dict:
     d = asdict(t)
     d.pop("histories")
+    d["created"] = t.created.isoformat() if t.created else None
+    d["last_activity"] = last_activity(t, cutoff)
     d["prs"] = [
         {
             "ref": p.ref, "title": p.title, "state": p.state, "url": p.url,
@@ -516,32 +569,31 @@ def ticket_to_dict(t: Ticket, cutoff: datetime) -> Dict:
     return d
 
 
-def render_ticket(t: Ticket, cutoff: datetime) -> List[str]:
-    lines = [f"- {t.key}: {t.summary} [{t.status}]"]
-    meta = [f"jira: {t.jira_status}"]
-    if t.source == "github":
-        meta.append("pulled in by PR activity (Jira not updated)")
-    if t.prs:
-        meta.append("PRs: " + ", ".join(f"{p.ref} {p.state}" for p in t.prs))
-    lines.append("    " + " | ".join(meta))
-    for p in t.prs:
-        if p.closed_at and p.closed_at >= cutoff:
-            lines.append(f"    {p.ref} {p.state} {p.closed_at.astimezone(KST):%m-%d %H:%M}")
-        if p.commits_since:
-            lines.append(f"    {p.ref} commits since cutoff: {len(p.commits_since)} (latest: {p.commits_since[-1]})")
-        for fb in p.feedback:
-            lines.append(f"    {p.ref} feedback: {fb}")
+def render_ticket(t: Ticket, cutoff: datetime, verbose: bool = False) -> List[str]:
+    lines = [f"- {t.key}: {t.summary} [{t.status}] — {last_activity(t, cutoff)}"]
+    if verbose:
+        meta = [f"jira: {t.jira_status}"]
+        if t.source == "github":
+            meta.append("pulled in by PR activity (Jira not updated)")
+        if t.prs:
+            meta.append("PRs: " + ", ".join(f"{p.ref} {p.state}" for p in t.prs))
+        lines.append("    " + " | ".join(meta))
+        for p in t.prs:
+            if p.commits_since:
+                lines.append(f"    {p.ref} commits since cutoff: {len(p.commits_since)} (latest: {p.commits_since[-1]})")
+            for fb in p.feedback:
+                lines.append(f"    {p.ref} feedback: {fb}")
     for flag in t.flags:
         lines.append(f"    FLAG: {flag}")
     if t.since_weekly:
         lines.append(f"    in Wednesday weekly; since then: {'; '.join(t.since_weekly)}")
-    if t.folded_from:
+    if verbose and t.folded_from:
         lines.append(f"    folded in from {t.folded_from.upper()} ({t.category_reason})")
     return lines
 
 
 def render_text(meeting: str, fmt: Optional[str], today: date, cutoff: datetime,
-                warnings: List[str], notes: List[str], bundle: Dict) -> str:
+                warnings: List[str], notes: List[str], bundle: Dict, verbose: bool = False) -> str:
     label = "VVP daily" if meeting == "vvp" else f"VVSW {fmt}"
     out = [
         f"Meeting: {label} ({today:%a %Y-%m-%d})",
@@ -555,19 +607,20 @@ def render_text(meeting: str, fmt: Optional[str], today: date, cutoff: datetime,
 
     out += ["", f"== {meeting.upper()} ({len(groups[meeting])}) =="]
     for t in groups[meeting]:
-        out += render_ticket(t, cutoff)
+        out += render_ticket(t, cutoff, verbose)
     if groups["ambiguous"]:
         out += ["", f"== Ambiguous: ask the user ({len(groups['ambiguous'])}) =="]
         for t in groups["ambiguous"]:
-            out += render_ticket(t, cutoff) + [f"    reason: {t.category_reason}"]
+            out += render_ticket(t, cutoff, verbose) + [f"    reason: {t.category_reason}"]
     if bundle["covered"]:
         out += ["", f"== Covered by Wednesday weekly, unchanged: don't report ({len(bundle['covered'])}) =="]
         out += [f"- {t.key}: {t.summary} [{t.status}]" for t in bundle["covered"]]
     if groups[other]:
         out += ["", f"== Excluded: {other.upper()} work ({len(groups[other])}) =="]
         out += [f"- {t.key}: {t.summary} ({t.category_reason})" for t in groups[other]]
-    out += ["", f"== Dropped ({len(bundle['dropped'])}) =="]
-    out += [f"- {t.key} [{t.jira_status}] {reason}" for t, reason in bundle["dropped"]]
+    if verbose:
+        out += ["", f"== Dropped ({len(bundle['dropped'])}) =="]
+        out += [f"- {t.key} [{t.jira_status}] {reason}" for t, reason in bundle["dropped"]]
     return "\n".join(out)
 
 
@@ -583,6 +636,8 @@ def main() -> int:
     parser.add_argument("--day-off", type=date.fromisoformat, action="append", default=[],
                         help="Team/company day off to skip as a meeting day (repeatable).")
     parser.add_argument("--json", action="store_true", help="Print JSON instead of text.")
+    parser.add_argument("-v", "--verbose", action="store_true",
+                        help="Show Jira status, PRs, commits and reviewer feedback under each ticket.")
     args = parser.parse_args()
 
     today = args.today or datetime.now(KST).date()
@@ -639,7 +694,7 @@ def main() -> int:
             "dropped": [{"key": t.key, "jira_status": t.jira_status, "reason": r} for t, r in bundle["dropped"]],
         }, ensure_ascii=False, indent=2))
     else:
-        print(render_text(args.meeting, fmt, today, cutoff, warnings, notes, bundle))
+        print(render_text(args.meeting, fmt, today, cutoff, warnings, notes, bundle, args.verbose))
     return 0
 
 
