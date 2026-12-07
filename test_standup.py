@@ -5,7 +5,7 @@ from pathlib import Path
 
 from standup import (
     KST, PR, Ticket, apply_weekly_dedupe, changes_since_weekly, classify, compute_cutoff,
-    drop_reason, effective_status, find_bulk_transitions, has_pr_activity, load_weekly_snapshot, one_line,
+    drop_reason, effective_status, find_bulk_transitions, fold_into_vvsw, has_pr_activity, load_weekly_snapshot, one_line,
     save_weekly_snapshot, weekly_between,
 )
 
@@ -262,6 +262,22 @@ class WeeklySnapshotTest(unittest.TestCase):
         self.assertEqual([t.key for t in bundle["covered"]], ["VV-1"])
         self.assertEqual(moved.since_weekly, ["status IN PROGRESS → DONE", "RideFluxSW#2 open → merged"])
         self.assertIsNone(new.since_weekly)
+
+
+
+class FoldTest(unittest.TestCase):
+    def test_fold_vvp_and_ambiguous_into_vvsw(self):
+        tickets = [ticket("VV-1"), ticket("VV-2", category="vvp"), ticket("VV-3", category="ambiguous")]
+        fold_into_vvsw(tickets)
+        self.assertEqual([t.category for t in tickets], ["vvsw"] * 3)
+        self.assertEqual([t.folded_from for t in tickets], ["", "vvp", "ambiguous"])
+
+    def test_folded_ticket_is_deduped_like_vvsw(self):
+        vvp = ticket("VV-4", category="vvp")
+        fold_into_vvsw([vvp])
+        bundle = {"tickets": [vvp], "covered": []}
+        apply_weekly_dedupe(bundle, {"tickets": {"VV-4": {"status": "IN PROGRESS", "prs": {}}}})
+        self.assertEqual([t.key for t in bundle["covered"]], ["VV-4"])
 
 
 if __name__ == "__main__":
